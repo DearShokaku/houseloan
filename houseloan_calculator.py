@@ -1,6 +1,8 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 from decimal import Decimal, ROUND_HALF_UP
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Tuple
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
@@ -10,7 +12,369 @@ plt.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei', 'Arial Unicode M
 plt.rcParams['axes.unicode_minus'] = False
 
 
-class LoanCalculator:
+@dataclass
+class PaymentDetail:
+    period: int
+    payment: Decimal
+    principal: Decimal
+    interest: Decimal
+    remaining: Decimal
+    commercial_principal: Optional[Decimal] = None
+    commercial_interest: Optional[Decimal] = None
+    fund_principal: Optional[Decimal] = None
+    fund_interest: Optional[Decimal] = None
+    c_remaining: Optional[Decimal] = None
+    f_remaining: Optional[Decimal] = None
+
+
+@dataclass
+class LoanResult:
+    monthly_payment: Decimal
+    first_month_payment: Decimal
+    last_month_payment: Decimal
+    total_payment: Decimal
+    total_interest: Decimal
+    total_principal: Decimal
+    monthly_decrease: Decimal
+    details: List[PaymentDetail]
+
+
+def format_currency(value: Decimal) -> str:
+    return f"{value.quantize(Decimal('0.00'), rounding=ROUND_HALF_UP):,.2f}"
+
+
+def calculate_equal_principal_interest(
+    principal: Decimal, 
+    annual_rate: Decimal, 
+    years: int
+) -> Tuple[Decimal, Decimal, Decimal, List[PaymentDetail]]:
+    monthly_rate = annual_rate / Decimal('12') / Decimal('100')
+    months = years * 12
+    
+    if monthly_rate == 0:
+        monthly_payment = principal / months
+        total_payment = principal
+        total_interest = Decimal(0)
+        details = []
+        remaining = principal
+        for i in range(1, months + 1):
+            principal_payment = monthly_payment
+            interest_payment = Decimal(0)
+            remaining -= principal_payment
+            details.append(PaymentDetail(
+                period=i,
+                payment=monthly_payment,
+                principal=principal_payment,
+                interest=interest_payment,
+                remaining=max(remaining, Decimal(0))
+            ))
+        return monthly_payment, total_payment, total_interest, details
+    
+    monthly_payment = principal * monthly_rate * (1 + monthly_rate) ** months / ((1 + monthly_rate) ** months - 1)
+    total_payment = monthly_payment * months
+    total_interest = total_payment - principal
+    
+    details = []
+    remaining = principal
+    
+    for i in range(1, months + 1):
+        interest_payment = remaining * monthly_rate
+        principal_payment = monthly_payment - interest_payment
+        remaining -= principal_payment
+        
+        details.append(PaymentDetail(
+            period=i,
+            payment=monthly_payment,
+            principal=principal_payment,
+            interest=interest_payment,
+            remaining=max(remaining, Decimal(0))
+        ))
+    
+    return monthly_payment, total_payment, total_interest, details
+
+
+def calculate_equal_principal(
+    principal: Decimal, 
+    annual_rate: Decimal, 
+    years: int
+) -> Tuple[Decimal, Decimal, Decimal, Decimal, List[PaymentDetail]]:
+    monthly_rate = annual_rate / Decimal('12') / Decimal('100')
+    months = years * 12
+    
+    if monthly_rate == 0:
+        monthly_principal = principal / months
+        total_payment = principal
+        total_interest = Decimal(0)
+        first_month_payment = monthly_principal
+        details = []
+        remaining = principal
+        for i in range(1, months + 1):
+            principal_payment = monthly_principal
+            interest_payment = Decimal(0)
+            payment = principal_payment + interest_payment
+            remaining -= principal_payment
+            details.append(PaymentDetail(
+                period=i,
+                payment=payment,
+                principal=principal_payment,
+                interest=interest_payment,
+                remaining=max(remaining, Decimal(0))
+            ))
+        return first_month_payment, monthly_principal, total_payment, total_interest, details
+    
+    monthly_principal = principal / months
+    total_interest = Decimal(0)
+    details = []
+    remaining = principal
+    first_month_payment = None
+    
+    for i in range(1, months + 1):
+        interest_payment = remaining * monthly_rate
+        principal_payment = monthly_principal
+        payment = principal_payment + interest_payment
+        
+        if i == 1:
+            first_month_payment = payment
+        
+        total_interest += interest_payment
+        remaining -= principal_payment
+        
+        details.append(PaymentDetail(
+            period=i,
+            payment=payment,
+            principal=principal_payment,
+            interest=interest_payment,
+            remaining=max(remaining, Decimal(0))
+        ))
+    
+    total_payment = principal + total_interest
+    
+    return first_month_payment, monthly_principal, total_payment, total_interest, details
+
+
+def calculate_combination_equal_principal(
+    commercial_principal: Decimal, 
+    commercial_rate: Decimal, 
+    fund_principal: Decimal, 
+    fund_rate: Decimal, 
+    years: int
+) -> Tuple[Decimal, Decimal, Decimal, Decimal, List[PaymentDetail]]:
+    c_monthly_rate = commercial_rate / Decimal('12') / Decimal('100')
+    f_monthly_rate = fund_rate / Decimal('12') / Decimal('100')
+    months = years * 12
+    
+    c_monthly_principal = commercial_principal / months
+    f_monthly_principal = fund_principal / months
+    
+    total_interest = Decimal(0)
+    details = []
+    c_remaining = commercial_principal
+    f_remaining = fund_principal
+    first_month_payment = None
+    
+    for i in range(1, months + 1):
+        c_interest = c_remaining * c_monthly_rate
+        f_interest = f_remaining * f_monthly_rate
+        
+        total_interest_payment = c_interest + f_interest
+        total_principal_payment = c_monthly_principal + f_monthly_principal
+        total_payment = total_principal_payment + total_interest_payment
+        
+        if i == 1:
+            first_month_payment = total_payment
+        
+        total_interest += total_interest_payment
+        c_remaining -= c_monthly_principal
+        f_remaining -= f_monthly_principal
+        
+        details.append(PaymentDetail(
+            period=i,
+            payment=total_payment,
+            principal=total_principal_payment,
+            interest=total_interest_payment,
+            remaining=max(c_remaining, Decimal(0)) + max(f_remaining, Decimal(0)),
+            commercial_principal=c_monthly_principal,
+            commercial_interest=c_interest,
+            fund_principal=f_monthly_principal,
+            fund_interest=f_interest,
+            c_remaining=max(c_remaining, Decimal(0)),
+            f_remaining=max(f_remaining, Decimal(0))
+        ))
+    
+    total_principal = commercial_principal + fund_principal
+    total_payment = total_principal + total_interest
+    
+    return first_month_payment, total_principal, total_payment, total_interest, details
+
+
+def calculate_combination_equal_principal_interest(
+    commercial_principal: Decimal, 
+    commercial_rate: Decimal, 
+    fund_principal: Decimal, 
+    fund_rate: Decimal, 
+    years: int
+) -> Tuple[Decimal, Decimal, Decimal, Decimal, List[PaymentDetail]]:
+    c_monthly_rate = commercial_rate / Decimal('12') / Decimal('100')
+    f_monthly_rate = fund_rate / Decimal('12') / Decimal('100')
+    months = years * 12
+    total_principal = commercial_principal + fund_principal
+    
+    if c_monthly_rate > 0:
+        c_monthly_payment = commercial_principal * c_monthly_rate * (1 + c_monthly_rate) ** months / ((1 + c_monthly_rate) ** months - 1)
+    else:
+        c_monthly_payment = commercial_principal / months
+    
+    if f_monthly_rate > 0:
+        f_monthly_payment = fund_principal * f_monthly_rate * (1 + f_monthly_rate) ** months / ((1 + f_monthly_rate) ** months - 1)
+    else:
+        f_monthly_payment = fund_principal / months
+    
+    epi_monthly_payment = c_monthly_payment + f_monthly_payment
+    epi_total = epi_monthly_payment * months
+    epi_total_interest = epi_total - total_principal
+    
+    c_remaining = commercial_principal
+    f_remaining = fund_principal
+    details = []
+    
+    for i in range(1, months + 1):
+        c_interest = c_remaining * c_monthly_rate
+        f_interest = f_remaining * f_monthly_rate
+        
+        c_principal = c_monthly_payment - c_interest
+        f_principal = f_monthly_payment - f_interest
+        
+        total_principal_payment = c_principal + f_principal
+        total_interest_payment = c_interest + f_interest
+        total_payment = epi_monthly_payment
+        
+        c_remaining -= c_principal
+        f_remaining -= f_principal
+        
+        details.append(PaymentDetail(
+            period=i,
+            payment=total_payment,
+            principal=total_principal_payment,
+            interest=total_interest_payment,
+            remaining=max(c_remaining, Decimal(0)) + max(f_remaining, Decimal(0)),
+            commercial_principal=c_principal,
+            commercial_interest=c_interest,
+            fund_principal=f_principal,
+            fund_interest=f_interest,
+            c_remaining=max(c_remaining, Decimal(0)),
+            f_remaining=max(f_remaining, Decimal(0))
+        ))
+    
+    return epi_monthly_payment, total_principal, epi_total, epi_total_interest, details
+
+
+def generate_details_text(details: List[PaymentDetail], is_combination: bool = False) -> str:
+    lines = []
+    header = "期数\t\t月供(元)\t\t本金(元)\t\t利息(元)\t\t剩余本金(元)\n"
+    header += "-" * 100 + "\n"
+    lines.append(header)
+    
+    for d in details:
+        line = (f"{d.period:3d}\t"
+               f"{format_currency(d.payment):>12}\t"
+               f"{format_currency(d.principal):>12}\t"
+               f"{format_currency(d.interest):>12}\t"
+               f"{format_currency(d.remaining):>16}\n")
+        lines.append(line)
+    
+    return ''.join(lines)
+
+
+@dataclass
+class CalculationInput:
+    loan_type: str
+    principal: Optional[Decimal] = None
+    rate: Optional[Decimal] = None
+    years: Optional[int] = None
+    commercial_principal: Optional[Decimal] = None
+    commercial_rate: Optional[Decimal] = None
+    fund_principal: Optional[Decimal] = None
+    fund_rate: Optional[Decimal] = None
+    combo_years: Optional[int] = None
+
+
+@dataclass
+class CalculationOutput:
+    total_principal: Decimal
+    epi_monthly: Decimal
+    epi_total: Decimal
+    epi_interest: Decimal
+    epi_details: List[PaymentDetail]
+    ep_first_month: Decimal
+    ep_total: Decimal
+    ep_interest: Decimal
+    ep_details: List[PaymentDetail]
+    years: int
+
+
+def validate_and_calculate(input_data: CalculationInput) -> CalculationOutput:
+    loan_type = input_data.loan_type
+    
+    if loan_type == "组合贷款":
+        commercial_principal = input_data.commercial_principal
+        commercial_rate = input_data.commercial_rate
+        fund_principal = input_data.fund_principal
+        fund_rate = input_data.fund_rate
+        years = input_data.combo_years
+        
+        if commercial_principal <= 0 or fund_principal <= 0:
+            raise ValueError("贷款本金必须大于0")
+        if commercial_rate < 0 or fund_rate < 0:
+            raise ValueError("利率不能为负数")
+        if years <= 0 or years > 50:
+            raise ValueError("贷款年限应在1-50年之间")
+        
+        total_principal = commercial_principal + fund_principal
+        
+        ep_first_month, ep_total_principal, ep_total, ep_total_interest, ep_details = \
+            calculate_combination_equal_principal(
+                commercial_principal, commercial_rate, fund_principal, fund_rate, years
+            )
+        
+        epi_monthly, epi_total_principal, epi_total, epi_total_interest, epi_details = \
+            calculate_combination_equal_principal_interest(
+                commercial_principal, commercial_rate, fund_principal, fund_rate, years
+            )
+        
+    else:
+        principal = input_data.principal
+        rate = input_data.rate
+        years = input_data.years
+        total_principal = principal
+        
+        if principal <= 0:
+            raise ValueError("贷款本金必须大于0")
+        if rate < 0:
+            raise ValueError("利率不能为负数")
+        if years <= 0 or years > 50:
+            raise ValueError("贷款年限应在1-50年之间")
+        
+        epi_monthly, epi_total, epi_total_interest, epi_details = \
+            calculate_equal_principal_interest(principal, rate, years)
+        
+        ep_first_month, ep_monthly_principal, ep_total, ep_total_interest, ep_details = \
+            calculate_equal_principal(principal, rate, years)
+    
+    return CalculationOutput(
+        total_principal=total_principal,
+        epi_monthly=epi_monthly,
+        epi_total=epi_total,
+        epi_interest=epi_total_interest,
+        epi_details=epi_details,
+        ep_first_month=ep_first_month,
+        ep_total=ep_total,
+        ep_interest=ep_total_interest,
+        ep_details=ep_details,
+        years=years
+    )
+
+
+class LoanCalculatorUI:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("房贷计算器")
@@ -145,262 +509,57 @@ class LoanCalculator:
                 self.rate_entry.delete(0, tk.END)
                 self.rate_entry.insert(0, "2.75")
     
-    def calculate_equal_principal_interest(self, principal, annual_rate, years):
-        monthly_rate = annual_rate / 12 / 100
-        months = years * 12
+    def get_input_data(self) -> CalculationInput:
+        loan_type = self.loan_type.get()
         
-        if monthly_rate == 0:
-            monthly_payment = principal / months
-            total_payment = principal
-            total_interest = Decimal(0)
-            details = []
-            remaining = principal
-            for i in range(1, months + 1):
-                principal_payment = monthly_payment
-                interest_payment = Decimal(0)
-                remaining -= principal_payment
-                details.append({
-                    'period': i,
-                    'payment': monthly_payment,
-                    'principal': principal_payment,
-                    'interest': interest_payment,
-                    'remaining': max(remaining, Decimal(0))
-                })
-            return monthly_payment, total_payment, total_interest, details
-        
-        monthly_payment = principal * monthly_rate * (1 + monthly_rate) ** months / ((1 + monthly_rate) ** months - 1)
-        total_payment = monthly_payment * months
-        total_interest = total_payment - principal
-        
-        details = []
-        remaining = principal
-        
-        for i in range(1, months + 1):
-            interest_payment = remaining * monthly_rate
-            principal_payment = monthly_payment - interest_payment
-            remaining -= principal_payment
-            
-            details.append({
-                'period': i,
-                'payment': monthly_payment,
-                'principal': principal_payment,
-                'interest': interest_payment,
-                'remaining': max(remaining, Decimal(0))
-            })
-        
-        return monthly_payment, total_payment, total_interest, details
-    
-    def calculate_equal_principal(self, principal, annual_rate, years):
-        monthly_rate = annual_rate / 12 / 100
-        months = years * 12
-        
-        if monthly_rate == 0:
-            monthly_principal = principal / months
-            total_payment = principal
-            total_interest = Decimal(0)
-            first_month_payment = monthly_principal
-            details = []
-            remaining = principal
-            for i in range(1, months + 1):
-                principal_payment = monthly_principal
-                interest_payment = Decimal(0)
-                payment = principal_payment + interest_payment
-                remaining -= principal_payment
-                details.append({
-                    'period': i,
-                    'payment': payment,
-                    'principal': principal_payment,
-                    'interest': interest_payment,
-                    'remaining': max(remaining, Decimal(0))
-                })
-            return first_month_payment, monthly_principal, total_payment, total_interest, details
-        
-        monthly_principal = principal / months
-        total_interest = Decimal(0)
-        details = []
-        remaining = principal
-        first_month_payment = None
-        
-        for i in range(1, months + 1):
-            interest_payment = remaining * monthly_rate
-            principal_payment = monthly_principal
-            payment = principal_payment + interest_payment
-            
-            if i == 1:
-                first_month_payment = payment
-            
-            total_interest += interest_payment
-            remaining -= principal_payment
-            
-            details.append({
-                'period': i,
-                'payment': payment,
-                'principal': principal_payment,
-                'interest': interest_payment,
-                'remaining': max(remaining, Decimal(0))
-            })
-        
-        total_payment = principal + total_interest
-        
-        return first_month_payment, monthly_principal, total_payment, total_interest, details
-    
-    def calculate_combination_loan(self, commercial_principal, commercial_rate, fund_principal, fund_rate, years):
-        c_monthly_rate = commercial_rate / 12 / 100
-        f_monthly_rate = fund_rate / 12 / 100
-        months = years * 12
-        
-        c_monthly_principal = commercial_principal / months
-        f_monthly_principal = fund_principal / months
-        
-        total_interest = Decimal(0)
-        details = []
-        c_remaining = commercial_principal
-        f_remaining = fund_principal
-        first_month_payment = None
-        
-        for i in range(1, months + 1):
-            c_interest = c_remaining * c_monthly_rate
-            f_interest = f_remaining * f_monthly_rate
-            
-            total_interest_payment = c_interest + f_interest
-            total_principal_payment = c_monthly_principal + f_monthly_principal
-            total_payment = total_principal_payment + total_interest_payment
-            
-            if i == 1:
-                first_month_payment = total_payment
-            
-            total_interest += total_interest_payment
-            c_remaining -= c_monthly_principal
-            f_remaining -= f_monthly_principal
-            
-            details.append({
-                'period': i,
-                'payment': total_payment,
-                'principal': total_principal_payment,
-                'interest': total_interest_payment,
-                'commercial_principal': c_monthly_principal,
-                'commercial_interest': c_interest,
-                'fund_principal': f_monthly_principal,
-                'fund_interest': f_interest,
-                'c_remaining': max(c_remaining, Decimal(0)),
-                'f_remaining': max(f_remaining, Decimal(0)),
-                'remaining': max(c_remaining, Decimal(0)) + max(f_remaining, Decimal(0))
-            })
-        
-        total_principal = commercial_principal + fund_principal
-        total_payment = total_principal + total_interest
-        
-        return first_month_payment, total_principal, total_payment, total_interest, details
+        if loan_type == "组合贷款":
+            return CalculationInput(
+                loan_type=loan_type,
+                commercial_principal=Decimal(self.commercial_principal_entry.get()) * Decimal('10000'),
+                commercial_rate=Decimal(self.commercial_rate_entry.get()),
+                fund_principal=Decimal(self.fund_principal_entry.get()) * Decimal('10000'),
+                fund_rate=Decimal(self.fund_rate_entry.get()),
+                combo_years=int(self.combo_years_entry.get())
+            )
+        else:
+            return CalculationInput(
+                loan_type=loan_type,
+                principal=Decimal(self.principal_entry.get()) * Decimal('10000'),
+                rate=Decimal(self.rate_entry.get()),
+                years=int(self.years_entry.get())
+            )
     
     def calculate_compare(self):
         try:
-            loan_type = self.loan_type.get()
-            
-            if loan_type == "组合贷款":
-                commercial_principal = Decimal(self.commercial_principal_entry.get()) * Decimal('10000')
-                commercial_rate = Decimal(self.commercial_rate_entry.get())
-                fund_principal = Decimal(self.fund_principal_entry.get()) * Decimal('10000')
-                fund_rate = Decimal(self.fund_rate_entry.get())
-                years = int(self.combo_years_entry.get())
-                
-                if commercial_principal <= 0 or fund_principal <= 0:
-                    raise ValueError("贷款本金必须大于0")
-                if commercial_rate < 0 or fund_rate < 0:
-                    raise ValueError("利率不能为负数")
-                if years <= 0 or years > 50:
-                    raise ValueError("贷款年限应在1-50年之间")
-                
-                total_principal = commercial_principal + fund_principal
-                
-                ep_first_month, total_principal, ep_total, ep_total_interest, ep_details = \
-                    self.calculate_combination_loan(commercial_principal, commercial_rate, fund_principal, fund_rate, years)
-                
-                epi_details = []
-                c_monthly_rate = commercial_rate / 12 / 100
-                f_monthly_rate = fund_rate / 12 / 100
-                months = years * 12
-                
-                if c_monthly_rate > 0:
-                    c_monthly_payment = commercial_principal * c_monthly_rate * (1 + c_monthly_rate) ** months / ((1 + c_monthly_rate) ** months - 1)
-                else:
-                    c_monthly_payment = commercial_principal / months
-                
-                if f_monthly_rate > 0:
-                    f_monthly_payment = fund_principal * f_monthly_rate * (1 + f_monthly_rate) ** months / ((1 + f_monthly_rate) ** months - 1)
-                else:
-                    f_monthly_payment = fund_principal / months
-                
-                epi_monthly_payment = c_monthly_payment + f_monthly_payment
-                epi_total = epi_monthly_payment * months
-                epi_total_interest = epi_total - total_principal
-                
-                c_remaining = commercial_principal
-                f_remaining = fund_principal
-                
-                for i in range(1, months + 1):
-                    c_interest = c_remaining * c_monthly_rate
-                    f_interest = f_remaining * f_monthly_rate
-                    
-                    c_principal = c_monthly_payment - c_interest
-                    f_principal = f_monthly_payment - f_interest
-                    
-                    total_principal_payment = c_principal + f_principal
-                    total_interest_payment = c_interest + f_interest
-                    total_payment = epi_monthly_payment
-                    
-                    c_remaining -= c_principal
-                    f_remaining -= f_principal
-                    
-                    epi_details.append({
-                        'period': i,
-                        'payment': total_payment,
-                        'principal': total_principal_payment,
-                        'interest': total_interest_payment,
-                        'commercial_principal': c_principal,
-                        'commercial_interest': c_interest,
-                        'fund_principal': f_principal,
-                        'fund_interest': f_interest,
-                        'c_remaining': max(c_remaining, Decimal(0)),
-                        'f_remaining': max(f_remaining, Decimal(0)),
-                        'remaining': max(c_remaining, Decimal(0)) + max(f_remaining, Decimal(0))
-                    })
-                
-            else:
-                principal = Decimal(self.principal_entry.get()) * Decimal('10000')
-                rate = Decimal(self.rate_entry.get())
-                years = int(self.years_entry.get())
-                total_principal = principal
-                
-                if principal <= 0:
-                    raise ValueError("贷款本金必须大于0")
-                if rate < 0:
-                    raise ValueError("利率不能为负数")
-                if years <= 0 or years > 50:
-                    raise ValueError("贷款年限应在1-50年之间")
-                
-                epi_monthly, epi_total, epi_total_interest, epi_details = \
-                    self.calculate_equal_principal_interest(principal, rate, years)
-                
-                ep_first_month, ep_monthly_principal, ep_total, ep_total_interest, ep_details = \
-                    self.calculate_equal_principal(principal, rate, years)
+            input_data = self.get_input_data()
+            output = validate_and_calculate(input_data)
             
             self.display_results(
-                loan_type, total_principal,
-                epi_monthly_payment if loan_type == "组合贷款" else epi_monthly,
-                epi_total, epi_total_interest, epi_details,
-                ep_first_month, ep_total, ep_total_interest, ep_details,
-                years
+                self.loan_type.get(),
+                output.total_principal,
+                output.epi_monthly,
+                output.epi_total,
+                output.epi_interest,
+                output.epi_details,
+                output.ep_first_month,
+                output.ep_total,
+                output.ep_interest,
+                output.ep_details,
+                output.years
             )
             
-            self.create_charts(total_principal, epi_total_interest, ep_total_interest, epi_details, ep_details)
+            self.create_charts(
+                output.total_principal, 
+                output.epi_interest, 
+                output.ep_interest, 
+                output.epi_details, 
+                output.ep_details
+            )
             
         except ValueError as e:
             messagebox.showerror("输入错误", str(e))
         except Exception as e:
             messagebox.showerror("计算错误", f"计算过程中发生错误: {str(e)}")
-    
-    def format_currency(self, value):
-        return f"{value.quantize(Decimal('0.00'), rounding=ROUND_HALF_UP):,.2f}"
     
     def display_results(self, loan_type, principal, 
                         epi_monthly, epi_total, epi_interest, epi_details,
@@ -408,64 +567,34 @@ class LoanCalculator:
                         years):
         months = years * 12
         
-        epi_info = (f"等额本息 - 月供: {self.format_currency(epi_monthly)}元 | "
-                   f"还款总额: {self.format_currency(epi_total)}元 | "
-                   f"总利息: {self.format_currency(epi_interest)}元")
+        epi_info = (f"等额本息 - 月供: {format_currency(epi_monthly)}元 | "
+                   f"还款总额: {format_currency(epi_total)}元 | "
+                   f"总利息: {format_currency(epi_interest)}元")
         self.equal_principal_interest_label.config(text=epi_info)
         
-        ep_monthly_decrease = (ep_first_month - ep_details[-1]['payment']) / (months - 1) if months > 1 else Decimal(0)
-        ep_info = (f"等额本金 - 首月: {self.format_currency(ep_first_month)}元 | "
-                  f"末月: {self.format_currency(ep_details[-1]['payment'])}元 | "
-                  f"每月递减: {self.format_currency(ep_monthly_decrease)}元 | "
-                  f"还款总额: {self.format_currency(ep_total)}元 | "
-                  f"总利息: {self.format_currency(ep_interest)}元")
+        ep_monthly_decrease = (ep_first_month - ep_details[-1].payment) / (months - 1) if months > 1 else Decimal(0)
+        ep_info = (f"等额本金 - 首月: {format_currency(ep_first_month)}元 | "
+                  f"末月: {format_currency(ep_details[-1].payment)}元 | "
+                  f"每月递减: {format_currency(ep_monthly_decrease)}元 | "
+                  f"还款总额: {format_currency(ep_total)}元 | "
+                  f"总利息: {format_currency(ep_interest)}元")
         self.equal_principal_label.config(text=ep_info)
         
         interest_diff = epi_interest - ep_interest
         monthly_avg_saving = interest_diff / months
-        compare_info = (f"等额本金比等额本息少付利息: {self.format_currency(interest_diff)}元 | "
-                       f"平均每月少付: {self.format_currency(monthly_avg_saving)}元")
+        compare_info = (f"等额本金比等额本息少付利息: {format_currency(interest_diff)}元 | "
+                       f"平均每月少付: {format_currency(monthly_avg_saving)}元")
         self.compare_label.config(text=compare_info)
-        
-        self.epi_text.delete(1.0, tk.END)
-        header = "期数\t\t月供(元)\t\t本金(元)\t\t利息(元)\t\t剩余本金(元)\n"
-        header += "-" * 100 + "\n"
-        self.epi_text.insert(tk.END, header)
         
         is_combination = loan_type == "组合贷款"
         
-        for d in epi_details:
-            if is_combination:
-                line = (f"{d['period']:3d}\t"
-                       f"{self.format_currency(d['payment']):>12}\t"
-                       f"{self.format_currency(d['principal']):>12}\t"
-                       f"{self.format_currency(d['interest']):>12}\t"
-                       f"{self.format_currency(d['remaining']):>16}\n")
-            else:
-                line = (f"{d['period']:3d}\t"
-                       f"{self.format_currency(d['payment']):>12}\t"
-                       f"{self.format_currency(d['principal']):>12}\t"
-                       f"{self.format_currency(d['interest']):>12}\t"
-                       f"{self.format_currency(d['remaining']):>16}\n")
-            self.epi_text.insert(tk.END, line)
+        self.epi_text.delete(1.0, tk.END)
+        epi_text_content = generate_details_text(epi_details, is_combination)
+        self.epi_text.insert(tk.END, epi_text_content)
         
         self.ep_text.delete(1.0, tk.END)
-        self.ep_text.insert(tk.END, header)
-        
-        for d in ep_details:
-            if is_combination:
-                line = (f"{d['period']:3d}\t"
-                       f"{self.format_currency(d['payment']):>12}\t"
-                       f"{self.format_currency(d['principal']):>12}\t"
-                       f"{self.format_currency(d['interest']):>12}\t"
-                       f"{self.format_currency(d['remaining']):>16}\n")
-            else:
-                line = (f"{d['period']:3d}\t"
-                       f"{self.format_currency(d['payment']):>12}\t"
-                       f"{self.format_currency(d['principal']):>12}\t"
-                       f"{self.format_currency(d['interest']):>12}\t"
-                       f"{self.format_currency(d['remaining']):>16}\n")
-            self.ep_text.insert(tk.END, line)
+        ep_text_content = generate_details_text(ep_details, is_combination)
+        self.ep_text.insert(tk.END, ep_text_content)
     
     def create_charts(self, principal, epi_interest, ep_interest, epi_details, ep_details):
         self.fig.clear()
@@ -490,8 +619,8 @@ class LoanCalculator:
         periods = min(len(ep_details), 360)
         sample_rate = max(1, periods // 24)
         
-        epi_payments = [float(d['payment']) for d in epi_details[::sample_rate]]
-        ep_payments = [float(d['payment']) for d in ep_details[::sample_rate]]
+        epi_payments = [float(d.payment) for d in epi_details[::sample_rate]]
+        ep_payments = [float(d.payment) for d in ep_details[::sample_rate]]
         x_values = list(range(1, len(epi_payments) + 1))
         
         ax3.plot(x_values, epi_payments, label='等额本息', color='#ff6b6b', linewidth=2, marker='o', markersize=3)
@@ -556,5 +685,5 @@ class LoanCalculator:
 
 
 if __name__ == "__main__":
-    app = LoanCalculator()
+    app = LoanCalculatorUI()
     app.run()
